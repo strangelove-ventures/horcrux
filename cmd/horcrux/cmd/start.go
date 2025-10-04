@@ -71,7 +71,8 @@ func startCmd() *cobra.Command {
 
 			go EnableDebugAndMetrics(cmd.Context(), out)
 
-			services, err = signer.StartRemoteSigners(services, logger, val, config.Config.Nodes(), config.Config.MaxReadSize)
+			// StartRemoteSignersWithNodes handles protocol versions per node
+			services, err = signer.StartRemoteSignersWithNodes(services, logger, val, config.Config.ChainNodes, config.Config.MaxReadSize)
 			if err != nil {
 				return fmt.Errorf("failed to start remote signer(s): %w", err)
 			}

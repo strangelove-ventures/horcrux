@@ -314,12 +314,23 @@ func CosignersFromFlag(cosigners []string) (out []CosignerConfig, err error) {
 }
 
 type ChainNode struct {
-	PrivValAddr string `json:"privValAddr" yaml:"privValAddr"`
+	PrivValAddr     string `json:"privValAddr" yaml:"privValAddr"`
+	ProtocolVersion string `json:"protocolVersion,omitempty" yaml:"protocolVersion,omitempty"` // "legacy" or "v1", defaults to "legacy"
 }
 
 func (cn ChainNode) Validate() error {
 	_, err := url.Parse(cn.PrivValAddr)
 	return err
+}
+
+// GetProtocolVersion returns the protocol version for this chain node
+func (cn ChainNode) GetProtocolVersion() ProtocolVersion {
+	switch cn.ProtocolVersion {
+	case "v1":
+		return ProtocolVersionV1
+	default:
+		return ProtocolVersionLegacy
+	}
 }
 
 type ChainNodes []ChainNode
