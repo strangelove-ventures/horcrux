@@ -37,6 +37,26 @@ func CreateCosignerEd25519Shards(pv privval.FilePVKey, threshold, shards uint8) 
 	return out
 }
 
+// CreateCosignerFROSTShards runs the FROST-Ed25519 distributed key generation among `shards`
+// cosigners and returns one FrostCosignerKey per cosigner. `threshold` is the number of cosigners
+// required to sign (k in k-of-n). This is a true DKG: no dealer ever holds the full private key.
+func CreateCosignerFROSTShards(threshold, shards int) ([]*FrostCosignerKey, error) {
+	keys, err := KeygenFROST(threshold, shards)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*FrostCosignerKey, shards)
+	for i := 1; i <= shards; i++ {
+		out[i-1] = keys[i]
+	}
+	return out, nil
+}
+
+// WriteCosignerFROSTShardFile writes a cosigner FROST key to a given file name.
+func WriteCosignerFROSTShardFile(key *FrostCosignerKey, file string) error {
+	return key.WriteToFile(file)
+}
+
 // CreateCosignerRSAShards generate  CosignerRSAKey objects.
 func CreateCosignerRSAShards(shards int) ([]CosignerRSAKey, error) {
 	rsaKeys, pubKeys, err := makeRSAKeys(shards)

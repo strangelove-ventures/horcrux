@@ -484,6 +484,18 @@ func LoadSignState(filepath string) (*SignState, error) {
 }
 
 // LoadOrCreateSignState loads the sign state from filepath
+// NewInMemorySignState returns a SignState that tracks the high watermark in memory only, with no
+// persistence (its file path is os.DevNull, which saveSignState skips). Used when no state
+// directory is configured, e.g. in tests.
+func NewInMemorySignState() *SignState {
+	state := &SignState{
+		filePath: os.DevNull,
+		cache:    make(map[HRSKey]SignStateConsensus),
+	}
+	state.cond = cond.New(&state.mu)
+	return state
+}
+
 // If the sign state could not be loaded, an empty sign state is initialized
 // and saved to filepath.
 func LoadOrCreateSignState(filepath string) (*SignState, error) {

@@ -25,6 +25,11 @@ type SignMode string
 const (
 	SignModeThreshold SignMode = "threshold"
 	SignModeSingle    SignMode = "single"
+	// SignModeThresholdFROST is threshold mode for Ed25519 validator keys using the FROST protocol.
+	// It reuses the same cosigner topology and ThresholdModeConfig as SignModeThreshold, but the key
+	// material is a FROST shard (FrostCosignerKey) produced by distributed key generation, and
+	// signing produces a standard Ed25519 signature via the FROST relay.
+	SignModeThresholdFROST SignMode = "threshold-frost"
 )
 
 // Config maps to the on-disk yaml format
@@ -151,6 +156,27 @@ func (c RuntimeConfig) KeyFilePathCosigner(chainID string) string {
 		keyDir = kd
 	}
 	return filepath.Join(keyDir, fmt.Sprintf("%s_shard.json", chainID))
+}
+
+// KeyFilePathCosignerFROST returns the path to the FROST-Ed25519 shard for a chain. A distinct
+// suffix from the plain Ed25519 shard (_shard.json) lets a horcrux instance hold both.
+func (c RuntimeConfig) KeyFilePathCosignerFROST(chainID string) string {
+	keyDir := c.HomeDir
+	if kd := c.cachedKeyDirectory(); kd != "" {
+		keyDir = kd
+	}
+	return filepath.Join(keyDir, fmt.Sprintf("%s_frost_shard.json", chainID))
+}
+
+// KeyFileExistsCosignerFROST returns the FROST shard path for a chain, erroring if it is absent.
+func (c RuntimeConfig) KeyFileExistsCosignerFROST(chainID string) (string, error) {
+	keyFile := c.KeyFilePathCosignerFROST(chainID)
+	return keyFile, fileExists(keyFile)
+}
+
+// FrostStateFile is the high-watermark double-sign-protection state for the FROST validator.
+func (c RuntimeConfig) FrostStateFile(chainID string) string {
+	return filepath.Join(c.StateDir, fmt.Sprintf("%s_frost_sign_state.json", chainID))
 }
 
 func (c RuntimeConfig) KeyFilePathCosignerRSA() string {

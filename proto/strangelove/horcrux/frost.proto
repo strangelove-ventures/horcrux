@@ -1,0 +1,60 @@
+syntax = "proto3";
+package strangelove.horcrux.frost;
+
+option go_package = "github.com/strangelove-ventures/horcrux/v3/signer/frostproto";
+
+// Frost relays FROST-Ed25519 protocol messages between cosigners for the interactive keygen and
+// signing rounds. A message is an opaque, marshaled frost messages.Message tagged with its session.
+service Frost {
+  // Send delivers one FROST protocol message to a peer (broadcast messages are sent to every
+  // peer). Encrypted+authenticated per-peer when cosigner security is enabled.
+  rpc Send(FrostMessage) returns (FrostAck) {}
+
+  // StartSign asks a cosigner to join a signing session for `message` among `signers`. The leader
+  // calls this on each other signer; each runs its share of the FROST signing protocol, exchanging
+  // messages via Send. The leader collects the signature from its own session.
+  rpc StartSign(FrostStartSignRequest) returns (FrostStartSignAck) {}
+
+  // SignBlock is the proxy entry point: a non-leader cosigner forwards a sign request to the Raft
+  // leader, which orchestrates the threshold signature and returns it.
+  rpc SignBlock(FrostSignBlockRequest) returns (FrostSignBlockResponse) {}
+}
+
+message FrostSignBlockRequest {
+  string chain_id = 1;
+  int64 height = 2;
+  int64 round = 3;
+  int32 step = 4;
+  bytes sign_bytes = 5;
+  int64 timestamp = 6; // unix nanoseconds
+}
+
+message FrostSignBlockResponse {
+  bytes signature = 1;
+  int64 timestamp = 2; // unix nanoseconds
+}
+
+message FrostMessage {
+  // session_id identifies the protocol execution (keygen/sign) this message belongs to.
+  bytes session_id = 1;
+  // kind labels the protocol ("keygen", "sign") for routing/observability.
+  string kind = 2;
+  // data is the marshaled FROST messages.Message, encrypted for the recipient when security is on.
+  bytes data = 3;
+  // from is the 1-indexed sender cosigner ID; used to authenticate/decrypt the payload.
+  int32 from = 4;
+  // signature authenticates data as coming from `from` (empty when security is disabled).
+  bytes signature = 5;
+}
+
+message FrostAck {}
+
+message FrostStartSignRequest {
+  bytes session_id = 1;
+  string chain_id = 2;
+  repeated int32 signers = 3;
+  // message is the raw payload to sign (the canonical vote bytes; Ed25519 hashes internally).
+  bytes message = 4;
+}
+
+message FrostStartSignAck {}

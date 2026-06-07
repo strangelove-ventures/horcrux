@@ -156,6 +156,80 @@ func createCosignerEd25519ShardsCmd() *cobra.Command {
 	return cmd
 }
 
+// createCosignerFROSTShardsCmd is a cobra command for creating FROST-Ed25519 cosigner shards via
+// distributed key generation. The shared group key is a standard Ed25519 key, so these shards
+// protect an Ed25519 (Cosmos) validator with a true DKG instead of a trusted-dealer split.
+func createCosignerFROSTShardsCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "create-frost-shards",
+		Args:  cobra.NoArgs,
+		Short: "Create FROST-Ed25519 cosigner shards via DKG (standard Ed25519 group key)",
+		Long: "Run the FROST distributed key generation protocol to create a fresh Ed25519 threshold " +
+			"key split into --shards shares, of which --threshold are required to sign. Unlike " +
+			"create-ed25519-shards (which splits an existing priv_validator_key.json with a trusted " +
+			"dealer), this generates a brand new key that never exists in full.",
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			flags := cmd.Flags()
+
+			chainID, _ := flags.GetString(flagChainID)
+			threshold, _ := flags.GetUint8(flagThreshold)
+			shards, _ := flags.GetUint8(flagShards)
+
+			if chainID == "" {
+				return fmt.Errorf("chain-id flag must not be empty")
+			}
+			if threshold == 0 {
+				return fmt.Errorf("threshold flag must be > 0, <= --shards, and > --shards/2")
+			}
+			if shards == 0 {
+				return fmt.Errorf("shards flag must be greater than zero")
+			}
+			if threshold > shards {
+				return fmt.Errorf("threshold cannot be greater than total shards, got [threshold](%d) > [shards](%d)", threshold, shards)
+			}
+			if threshold <= shards/2 {
+				return fmt.Errorf("threshold must be greater than total shards divided by 2, got [threshold](%d) <= [shards](%d) / 2", threshold, shards)
+			}
+
+			csKeys, err := signer.CreateCosignerFROSTShards(int(threshold), int(shards))
+			if err != nil {
+				return err
+			}
+
+			out, _ := cmd.Flags().GetString(flagOutputDir)
+			if out != "" {
+				if err := os.MkdirAll(out, 0700); err != nil {
+					return err
+				}
+			}
+
+			cmd.SilenceUsage = true
+
+			for _, c := range csKeys {
+				dir, err := createCosignerDirectoryIfNecessary(out, c.ID)
+				if err != nil {
+					return err
+				}
+				filename := filepath.Join(dir, fmt.Sprintf("%s_frost_shard.json", chainID))
+				if err = signer.WriteCosignerFROSTShardFile(c, filename); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Created FROST Shard %s\n", filename)
+			}
+			return nil
+		},
+	}
+
+	addOutputDirFlag(cmd)
+	addTotalShardsFlag(cmd)
+	f := cmd.Flags()
+	f.Uint8(flagThreshold, 0, "threshold number of shards required to successfully sign")
+	_ = cmd.MarkFlagRequired(flagThreshold)
+	f.String(flagChainID, "", "key shards will sign for this chain ID")
+	_ = cmd.MarkFlagRequired(flagChainID)
+	return cmd
+}
+
 // createCosignerECIESShardsCmd is a cobra command for creating cosigner-to-cosigner encryption secp256k1 keys.
 func createCosignerECIESShardsCmd() *cobra.Command {
 	cmd := &cobra.Command{

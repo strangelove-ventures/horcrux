@@ -56,6 +56,13 @@ func startCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+			case signer.SignModeThresholdFROST:
+				// FROST-Ed25519 threshold signer: build the validator + relay cluster from the
+				// cosigner topology in config.
+				services, val, err = NewFrostThresholdValidatorService(cmd.Context(), logger)
+				if err != nil {
+					return err
+				}
 			default:
 				panic(fmt.Errorf("unexpected sign mode: %s", config.Config.SignMode))
 			}
