@@ -24,6 +24,7 @@ func rootCmd() *cobra.Command {
 	cmd.AddCommand(startCmd())
 	cmd.AddCommand(addressCmd())
 	cmd.AddCommand(createCosignerEd25519ShardsCmd())
+	cmd.AddCommand(createCosignerECDSAShardsCmd())
 	cmd.AddCommand(createCosignerECIESShardsCmd())
 
 	rsaCmd := createCosignerRSAShardsCmd()

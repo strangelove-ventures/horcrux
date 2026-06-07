@@ -29,6 +29,11 @@ func (f *fsm) handleLSSEvent(value string) {
 		)
 		return
 	}
+	// The threshold-ECDSA path installs its own handler to update its SignState.
+	if f.onLSS != nil {
+		f.onLSS(*lss)
+		return
+	}
 	if err := f.thresholdValidator.LoadSignStateIfNecessary(lss.ChainID); err != nil {
 		f.logger.Error(
 			"Error loading sign state during raft replication",

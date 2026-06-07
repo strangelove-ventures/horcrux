@@ -1,0 +1,85 @@
+syntax = "proto3";
+package strangelove.horcrux.mpc;
+
+option go_package = "github.com/strangelove-ventures/horcrux/v3/signer/mpcproto";
+
+// MPC relays multi-party-sig protocol messages between cosigners for the interactive,
+// multi-round phases of threshold ECDSA (CMP/CGGMP): distributed key generation and presign.
+// It is intentionally minimal: a message is just an opaque CBOR-serialized
+// multi-party-sig protocol.Message tagged with the session it belongs to. All routing/round
+// logic lives inside the multi-party-sig handler, not on the wire.
+service MPC {
+  // Send delivers one protocol message to a peer. The sender calls Send once per recipient
+  // (broadcast messages are sent to every peer). Off the hot signing path.
+  rpc Send(MPCMessage) returns (MPCAck) {}
+
+  // StartSign asks a cosigner to join an online threshold-signing session for message_hash.
+  // The leader (the cosigner that received the priv-validator request) calls this on each other
+  // member of the signer set; each then runs its share of the CMP sign protocol, exchanging
+  // messages via Send. The leader collects the signature from its own session.
+  rpc StartSign(StartSignRequest) returns (StartSignAck) {}
+
+  // StartPresign asks a cosigner to join a message-independent presignature session, run in the
+  // background to keep a pool of presignatures ready so the online signing path is a single round.
+  rpc StartPresign(StartPresignRequest) returns (StartPresignAck) {}
+
+  // SignBlock is the proxy entry point: a non-leader cosigner forwards a sign request to the Raft
+  // leader, which orchestrates the threshold signature and returns it.
+  rpc SignBlock(SignBlockRequest) returns (SignBlockResponse) {}
+}
+
+message SignBlockRequest {
+  string chain_id = 1;
+  int64 height = 2;
+  int64 round = 3;
+  int32 step = 4;
+  bytes sign_bytes = 5;
+  int64 timestamp = 6; // unix nanoseconds
+}
+
+message SignBlockResponse {
+  bytes signature = 1;
+  int64 timestamp = 2; // unix nanoseconds
+}
+
+message StartPresignRequest {
+  // session_id doubles as the presignature ID; the produced presignature is cached under it.
+  bytes session_id = 1;
+  string chain_id = 2;
+  repeated int32 signers = 3;
+}
+
+message StartPresignAck {}
+
+message StartSignRequest {
+  // session_id uniquely identifies this signing session; all members use the same value.
+  bytes session_id = 1;
+  // chain_id selects which ECDSA shard to sign with.
+  string chain_id = 2;
+  // signers is the set of cosigner IDs (1-indexed) participating in this signature.
+  repeated int32 signers = 3;
+  // message_hash is the 32-byte digest to sign (e.g. sha256 of the canonical vote bytes).
+  bytes message_hash = 4;
+  // presign_id, when set, names a cached presignature to combine in a single online round; when
+  // empty the participant runs the full online signing protocol.
+  bytes presign_id = 5;
+}
+
+message StartSignAck {}
+
+message MPCMessage {
+  // session_id uniquely identifies the protocol execution (keygen/presign/sign) this message
+  // belongs to. All cosigners participating in one execution share the same session_id.
+  bytes session_id = 1;
+  // kind labels the protocol ("keygen", "presign", "sign") for routing/observability.
+  string kind = 2;
+  // data is the CBOR-marshaled multi-party-sig protocol.Message, encrypted for the recipient
+  // when cosigner security is enabled (otherwise plaintext).
+  bytes data = 3;
+  // from is the 1-indexed sender cosigner ID; used to authenticate/decrypt the payload.
+  int32 from = 4;
+  // signature authenticates data as coming from `from` (empty when security is disabled).
+  bytes signature = 5;
+}
+
+message MPCAck {}

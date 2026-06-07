@@ -56,6 +56,14 @@ func startCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+			case signer.SignModeThresholdECDSA:
+				// Threshold-ECDSA (Heimdall): build the validator + MPC relay cluster from the
+				// cosigner topology in config. Relay messages are encrypted+authenticated per peer
+				// via the cosigner ECIES/RSA security key (see MPCRelayGRPCServer SECURITY note).
+				services, val, err = NewECDSAThresholdValidatorService(cmd.Context(), logger)
+				if err != nil {
+					return err
+				}
 			default:
 				panic(fmt.Errorf("unexpected sign mode: %s", config.Config.SignMode))
 			}

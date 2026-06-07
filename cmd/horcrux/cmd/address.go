@@ -33,6 +33,38 @@ func addressCmd() *cobra.Command {
 
 			chainID := args[0]
 
+			// Threshold-ECDSA (e.g. Heimdall) uses a secp256k1 key with an Ethereum-style
+			// address rather than a CometBFT consensus address, so it has its own output shape.
+			if config.Config.SignMode == signer.SignModeThresholdECDSA {
+				if err := config.Config.ValidateThresholdModeConfig(); err != nil {
+					return err
+				}
+				keyFile, err := config.KeyFileExistsCosignerECDSA(chainID)
+				if err != nil {
+					return err
+				}
+				key, err := signer.LoadCosignerECDSAKey(keyFile)
+				if err != nil {
+					return fmt.Errorf("error reading cosigner ECDSA key: %w, check that key is present for chain ID: %s", err, chainID)
+				}
+				ethAddress, err := signer.EthereumAddress(key.PubKey)
+				if err != nil {
+					return err
+				}
+				jsonOut, err := json.Marshal(struct {
+					EthereumAddress string
+					PubKey          string
+				}{
+					EthereumAddress: ethAddress,
+					PubKey:          strings.ToUpper(hex.EncodeToString(key.PubKey)),
+				})
+				if err != nil {
+					return err
+				}
+				fmt.Println(string(jsonOut))
+				return nil
+			}
+
 			switch config.Config.SignMode {
 			case signer.SignModeThreshold:
 				err := config.Config.ValidateThresholdModeConfig()

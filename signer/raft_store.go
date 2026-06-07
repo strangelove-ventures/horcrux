@@ -57,11 +57,33 @@ type RaftStore struct {
 	mu sync.Mutex
 	m  map[string]string // The key-value store for the system.
 
-	raft *raft.Raft // The consensus mechanism
+	raftMu sync.RWMutex
+	raft   *raft.Raft // The consensus mechanism, guarded by raftMu
 
 	logger             log.Logger
 	cosigner           *LocalCosigner
 	thresholdValidator *ThresholdValidator
+
+	grpcServer *grpc.Server
+
+	// registerServices, when set, registers gRPC services on the Raft gRPC server instead of the
+	// default Ed25519 Cosigner service. Used by the threshold-ECDSA path to serve its MPC relay on
+	// the same Raft transport.
+	registerServices func(*grpc.Server)
+	// onLSS, when set, handles a replicated last-sign-state instead of the default Ed25519 handler.
+	onLSS func(ChainSignStateConsensus)
+}
+
+// SetServiceRegistrar overrides which gRPC services are registered on the Raft server (used by the
+// threshold-ECDSA path). Must be called before Start.
+func (s *RaftStore) SetServiceRegistrar(f func(*grpc.Server)) {
+	s.registerServices = f
+}
+
+// SetLSSHandler overrides how a replicated last-sign-state is applied (used by the threshold-ECDSA
+// path to update its own SignState). Must be called before Start.
+func (s *RaftStore) SetLSSHandler(f func(ChainSignStateConsensus)) {
+	s.onLSS = f
 }
 
 // New returns a new Store.
@@ -87,6 +109,18 @@ func (s *RaftStore) SetThresholdValidator(thresholdValidator *ThresholdValidator
 	s.thresholdValidator = thresholdValidator
 }
 
+func (s *RaftStore) setRaft(r *raft.Raft) {
+	s.raftMu.Lock()
+	s.raft = r
+	s.raftMu.Unlock()
+}
+
+func (s *RaftStore) getRaft() *raft.Raft {
+	s.raftMu.RLock()
+	defer s.raftMu.RUnlock()
+	return s.raft
+}
+
 func (s *RaftStore) init() error {
 	host := p2pURLToRaftAddress(s.RaftBind)
 	_, port, err := net.SplitHostPort(host)
@@ -103,10 +137,15 @@ func (s *RaftStore) init() error {
 		return err
 	}
 	grpcServer := grpc.NewServer()
-	proto.RegisterCosignerServer(grpcServer, NewCosignerGRPCServer(s.cosigner, s.thresholdValidator, s))
+	s.grpcServer = grpcServer
+	if s.registerServices != nil {
+		s.registerServices(grpcServer)
+	} else {
+		proto.RegisterCosignerServer(grpcServer, NewCosignerGRPCServer(s.cosigner, s.thresholdValidator, s))
+	}
 	transportManager.Register(grpcServer)
-	leaderhealth.Setup(s.raft, grpcServer, []string{"Leader"})
-	raftadmin.Register(grpcServer, s.raft)
+	leaderhealth.Setup(s.getRaft(), grpcServer, []string{"Leader"})
+	raftadmin.Register(grpcServer, s.getRaft())
 	reflection.Register(grpcServer)
 	return grpcServer.Serve(sock)
 }
@@ -121,6 +160,17 @@ func (s *RaftStore) OnStart() error {
 	}()
 
 	return nil
+}
+
+// OnStop shuts down Raft and the gRPC server so the node leaves the cluster (the remaining
+// cosigners then re-elect a leader). Required for leader failover.
+func (s *RaftStore) OnStop() {
+	if s.getRaft() != nil {
+		_ = s.getRaft().Shutdown().Error()
+	}
+	if s.grpcServer != nil {
+		s.grpcServer.Stop()
+	}
 }
 
 func p2pURLToRaftAddress(p2pURL string) string {
@@ -174,7 +224,7 @@ func (s *RaftStore) Open() (*raftgrpctransport.Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("new raft: %s", err)
 	}
-	s.raft = ra
+	s.setRaft(ra)
 
 	configuration := raft.Configuration{
 		Servers: []raft.Server{
@@ -190,7 +240,7 @@ func (s *RaftStore) Open() (*raftgrpctransport.Manager, error) {
 			Address: raft.ServerAddress(p2pURLToRaftAddress(c.GetAddress())),
 		})
 	}
-	s.raft.BootstrapCluster(configuration)
+	s.getRaft().BootstrapCluster(configuration)
 
 	return transportManager, nil
 }
@@ -226,13 +276,13 @@ func (s *RaftStore) Set(key, value string) error {
 		return err
 	}
 
-	f := s.raft.Apply(b, s.RaftTimeout)
+	f := s.getRaft().Apply(b, s.RaftTimeout)
 	return f.Error()
 }
 
 // Delete deletes the given key.
 func (s *RaftStore) Delete(key string) error {
-	if s.raft.State() != raft.Leader {
+	if s.getRaft().State() != raft.Leader {
 		return fmt.Errorf("not leader")
 	}
 
@@ -245,14 +295,14 @@ func (s *RaftStore) Delete(key string) error {
 		return err
 	}
 
-	f := s.raft.Apply(b, s.RaftTimeout)
+	f := s.getRaft().Apply(b, s.RaftTimeout)
 	return f.Error()
 }
 
 // Join joins a node, identified by nodeID and located at addr, to this store.
 // The node must be ready to respond to Raft communications at that address.
 func (s *RaftStore) Join(nodeID, addr string) error {
-	configFuture := s.raft.GetConfiguration()
+	configFuture := s.getRaft().GetConfiguration()
 	if err := configFuture.Error(); err != nil {
 		s.logger.Error("failed to get raft configuration", err)
 		return err
@@ -269,14 +319,14 @@ func (s *RaftStore) Join(nodeID, addr string) error {
 				return nil
 			}
 
-			future := s.raft.RemoveServer(srv.ID, 0, 0)
+			future := s.getRaft().RemoveServer(srv.ID, 0, 0)
 			if err := future.Error(); err != nil {
 				return fmt.Errorf("error removing existing node %s at %s: %s", nodeID, addr, err)
 			}
 		}
 	}
 
-	f := s.raft.AddVoter(raft.ServerID(nodeID), raft.ServerAddress(addr), 0, 0)
+	f := s.getRaft().AddVoter(raft.ServerID(nodeID), raft.ServerAddress(addr), 0, 0)
 	if f.Error() != nil {
 		return f.Error()
 	}
@@ -285,17 +335,17 @@ func (s *RaftStore) Join(nodeID, addr string) error {
 }
 
 func (s *RaftStore) IsLeader() bool {
-	if s == nil || s.raft == nil {
+	if s == nil || s.getRaft() == nil {
 		return false
 	}
-	return s.raft.State() == raft.Leader
+	return s.getRaft().State() == raft.Leader
 }
 
 func (s *RaftStore) GetLeader() int {
-	if s == nil || s.raft == nil {
+	if s == nil || s.getRaft() == nil {
 		return -1
 	}
-	_, leaderID := s.raft.LeaderWithID()
+	_, leaderID := s.getRaft().LeaderWithID()
 	if leaderID == "" {
 		return -1
 	}

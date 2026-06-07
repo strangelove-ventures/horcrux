@@ -25,6 +25,11 @@ type SignMode string
 const (
 	SignModeThreshold SignMode = "threshold"
 	SignModeSingle    SignMode = "single"
+	// SignModeThresholdECDSA is threshold mode for secp256k1 ECDSA validator keys (e.g.
+	// Heimdall/Polygon) using the CMP/CGGMP protocol. It reuses the same cosigner topology and
+	// ThresholdModeConfig as SignModeThreshold, but the key material is an ECDSA shard
+	// (CosignerECDSAKey) and signing produces real ECDSA signatures via the MPC relay.
+	SignModeThresholdECDSA SignMode = "threshold-ecdsa"
 )
 
 // Config maps to the on-disk yaml format
@@ -153,6 +158,17 @@ func (c RuntimeConfig) KeyFilePathCosigner(chainID string) string {
 	return filepath.Join(keyDir, fmt.Sprintf("%s_shard.json", chainID))
 }
 
+// KeyFilePathCosignerECDSA returns the path to the threshold-ECDSA (CMP) shard for a chain.
+// A distinct suffix from the Ed25519 shard (_shard.json) lets a single horcrux instance
+// hold both an Ed25519 (Cosmos) and an ECDSA (Heimdall) key for different chains.
+func (c RuntimeConfig) KeyFilePathCosignerECDSA(chainID string) string {
+	keyDir := c.HomeDir
+	if kd := c.cachedKeyDirectory(); kd != "" {
+		keyDir = kd
+	}
+	return filepath.Join(keyDir, fmt.Sprintf("%s_ecdsa_shard.json", chainID))
+}
+
 func (c RuntimeConfig) KeyFilePathCosignerRSA() string {
 	keyDir := c.HomeDir
 	if kd := c.cachedKeyDirectory(); kd != "" {
@@ -175,6 +191,12 @@ func (c RuntimeConfig) PrivValStateFile(chainID string) string {
 
 func (c RuntimeConfig) CosignerStateFile(chainID string) string {
 	return filepath.Join(c.StateDir, fmt.Sprintf("%s_share_sign_state.json", chainID))
+}
+
+// ECDSAStateFile is the high-watermark double-sign-protection state for the threshold-ECDSA
+// (Heimdall) validator, kept separate from the Ed25519 cosigner state.
+func (c RuntimeConfig) ECDSAStateFile(chainID string) string {
+	return filepath.Join(c.StateDir, fmt.Sprintf("%s_ecdsa_sign_state.json", chainID))
 }
 
 func (c RuntimeConfig) WriteConfigFile() error {
@@ -203,6 +225,11 @@ func (c RuntimeConfig) KeyFileExistsSingleSigner(chainID string) (string, error)
 
 func (c RuntimeConfig) KeyFileExistsCosigner(chainID string) (string, error) {
 	keyFile := c.KeyFilePathCosigner(chainID)
+	return keyFile, fileExists(keyFile)
+}
+
+func (c RuntimeConfig) KeyFileExistsCosignerECDSA(chainID string) (string, error) {
+	keyFile := c.KeyFilePathCosignerECDSA(chainID)
 	return keyFile, fileExists(keyFile)
 }
 

@@ -2,10 +2,13 @@ package signer
 
 import (
 	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -179,6 +182,116 @@ func (c *CosignerSecurityRSA) EncryptAndSign(id int, noncePub []byte, nonceShare
 	nonce.Signature = signature
 
 	return nonce, nil
+}
+
+// EncryptForPeer encrypts an arbitrary payload for cosigner id using hybrid encryption
+// (AES-256-GCM for the payload, RSA-OAEP to wrap the symmetric key, since RSA-OAEP alone cannot
+// encrypt payloads larger than the modulus) and signs the ciphertext with our key.
+func (c *CosignerSecurityRSA) EncryptForPeer(id int, plaintext []byte) ([]byte, []byte, error) {
+	pubKey, ok := c.rsaPubKeys[id]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown cosigner ID: %d", id)
+	}
+
+	aesKey := make([]byte, 32)
+	if _, err := rand.Read(aesKey); err != nil {
+		return nil, nil, err
+	}
+	block, err := aes.NewCipher(aesKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, nil, err
+	}
+	sealed := gcm.Seal(nil, nonce, plaintext, nil)
+
+	wrappedKey, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, &pubKey.PublicKey, aesKey, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	ciphertext := packHybrid(wrappedKey, nonce, sealed)
+	hash := sha256.Sum256(ciphertext)
+	signature, err := rsa.SignPSS(rand.Reader, &c.key.RSAKey, crypto.SHA256, hash[:], nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ciphertext, signature, nil
+}
+
+// DecryptFromPeer verifies the ciphertext was signed by cosigner id and decrypts the hybrid
+// payload with our key.
+func (c *CosignerSecurityRSA) DecryptFromPeer(id int, ciphertext []byte, signature []byte) ([]byte, error) {
+	pubKey, ok := c.rsaPubKeys[id]
+	if !ok {
+		return nil, fmt.Errorf("unknown cosigner: %d", id)
+	}
+
+	hash := sha256.Sum256(ciphertext)
+	if err := rsa.VerifyPSS(&pubKey.PublicKey, crypto.SHA256, hash[:], signature, nil); err != nil {
+		return nil, fmt.Errorf("signature is invalid: %w", err)
+	}
+
+	wrappedKey, nonce, sealed, err := unpackHybrid(ciphertext)
+	if err != nil {
+		return nil, err
+	}
+
+	aesKey, err := rsa.DecryptOAEP(sha256.New(), rand.Reader, &c.key.RSAKey, wrappedKey, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to unwrap aes key: %w", err)
+	}
+	block, err := aes.NewCipher(aesKey)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return gcm.Open(nil, nonce, sealed, nil)
+}
+
+// packHybrid serializes a hybrid ciphertext as:
+//
+//	uint16(len(wrappedKey)) || wrappedKey || uint8(len(nonce)) || nonce || sealed
+func packHybrid(wrappedKey, nonce, sealed []byte) []byte {
+	out := make([]byte, 0, 2+len(wrappedKey)+1+len(nonce)+len(sealed))
+	var keyLen [2]byte
+	binary.BigEndian.PutUint16(keyLen[:], uint16(len(wrappedKey)))
+	out = append(out, keyLen[:]...)
+	out = append(out, wrappedKey...)
+	out = append(out, byte(len(nonce)))
+	out = append(out, nonce...)
+	out = append(out, sealed...)
+	return out
+}
+
+func unpackHybrid(b []byte) (wrappedKey, nonce, sealed []byte, err error) {
+	if len(b) < 3 {
+		return nil, nil, nil, fmt.Errorf("hybrid ciphertext too short")
+	}
+	keyLen := int(binary.BigEndian.Uint16(b[:2]))
+	b = b[2:]
+	if len(b) < keyLen+1 {
+		return nil, nil, nil, fmt.Errorf("hybrid ciphertext truncated (key)")
+	}
+	wrappedKey = b[:keyLen]
+	b = b[keyLen:]
+	nonceLen := int(b[0])
+	b = b[1:]
+	if len(b) < nonceLen {
+		return nil, nil, nil, fmt.Errorf("hybrid ciphertext truncated (nonce)")
+	}
+	nonce = b[:nonceLen]
+	sealed = b[nonceLen:]
+	return wrappedKey, nonce, sealed, nil
 }
 
 // DecryptAndVerify decrypts the nonce and verifies

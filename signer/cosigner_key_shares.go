@@ -84,6 +84,40 @@ func WriteCosignerRSAShardFile(cosigner CosignerRSAKey, file string) error {
 	return os.WriteFile(file, jsonBytes, 0600)
 }
 
+// CreateCosignerECDSAShards runs the CMP/CGGMP distributed key generation protocol among
+// `shards` cosigners and returns one CosignerECDSAKey per cosigner. `threshold` is the number
+// of cosigners required to sign (k in k-of-n). This is a true DKG: the shards are co-located
+// only for the duration of key generation and no dealer ever holds the full private key.
+func CreateCosignerECDSAShards(threshold, shards int) ([]CosignerECDSAKey, error) {
+	configs, err := KeygenECDSA(threshold, shards)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CosignerECDSAKey, shards)
+	for i := 0; i < shards; i++ {
+		cfg := configs[i+1]
+		pub, err := cfg.PublicPoint().MarshalBinary()
+		if err != nil {
+			return nil, err
+		}
+		out[i] = CosignerECDSAKey{
+			ID:     i + 1,
+			PubKey: pub,
+			Config: cfg,
+		}
+	}
+	return out, nil
+}
+
+// WriteCosignerECDSAShardFile writes a cosigner ECDSA key to a given file name.
+func WriteCosignerECDSAShardFile(cosigner CosignerECDSAKey, file string) error {
+	jsonBytes, err := json.Marshal(&cosigner)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file, jsonBytes, 0600)
+}
+
 // CreateCosignerECIESShards generates CosignerECIESKey objects.
 func CreateCosignerECIESShards(shards int) ([]CosignerECIESKey, error) {
 	eciesKeys, pubKeys, err := makeECIESKeys(shards)

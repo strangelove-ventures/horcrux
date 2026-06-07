@@ -193,6 +193,43 @@ func (c *CosignerSecurityECIES) EncryptAndSign(id int, noncePub []byte, nonceSha
 	return nonce, nil
 }
 
+// EncryptForPeer encrypts an arbitrary payload for cosigner id (ECIES is a hybrid scheme, so any
+// length is supported) and signs the ciphertext with our key for source authentication.
+func (c *CosignerSecurityECIES) EncryptForPeer(id int, plaintext []byte) ([]byte, []byte, error) {
+	pubKey, ok := c.eciesPubKeys[id]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown cosigner ID: %d", id)
+	}
+
+	ciphertext, err := ecies.Encrypt(rand.Reader, pubKey.PublicKey, plaintext, nil, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	hash := sha256.Sum256(ciphertext)
+	signature, err := ecdsa.SignASN1(rand.Reader, c.key.ECIESKey.ExportECDSA(), hash[:])
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return ciphertext, signature, nil
+}
+
+// DecryptFromPeer verifies the ciphertext was signed by cosigner id and decrypts it with our key.
+func (c *CosignerSecurityECIES) DecryptFromPeer(id int, ciphertext []byte, signature []byte) ([]byte, error) {
+	pubKey, ok := c.eciesPubKeys[id]
+	if !ok {
+		return nil, fmt.Errorf("unknown cosigner: %d", id)
+	}
+
+	hash := sha256.Sum256(ciphertext)
+	if !ecdsa.VerifyASN1(pubKey.PublicKey.ExportECDSA(), hash[:], signature) {
+		return nil, fmt.Errorf("signature is invalid")
+	}
+
+	return c.key.ECIESKey.Decrypt(ciphertext, nil, nil)
+}
+
 // DecryptAndVerify decrypts the nonce and verifies
 // the signature to authenticate the source cosigner.
 func (c *CosignerSecurityECIES) DecryptAndVerify(
